@@ -1,101 +1,91 @@
-# URL Shortener Application
+# URL Shortener on Multi-Node Kubernetes
 
-A modern, fast, and secure URL shortener built with Python (FastAPI) on the backend and pure HTML/CSS/JavaScript on the frontend. The application uses PostgreSQL for data storage and is fully containerized using Docker, making it ready for Kubernetes deployment.
+A production-style, containerized **URL Shortener** application deployed on a **multi-node Kubernetes cluster** using **GitOps (ArgoCD)**, **HashiCorp Vault** for secrets management, **GitHub Actions + GHCR** for CI/CD, and **NGINX Ingress + cert-manager** for automated HTTPS.
 
-## Architecture
+---
 
-This project is separated into two microservices, managed locally via Docker Compose:
+## Architecture Overview
 
-1. **Frontend**: A static single-page application served via Nginx. It features a modern, responsive UI with glassmorphism effects without relying on any CSS frameworks like Tailwind or Bootstrap.
-2. **Backend**: A REST API built with FastAPI, interacting with a PostgreSQL database via SQLAlchemy and Alembic.
+![Multi-Node Kubernetes Architecture](docs/architecture.svg)
 
-### Folder Structure
+### How Everything Works Together
+
+1. **Multi-Node Kubernetes Cluster (`v1.34.10`, `containerd`)**
+   - **Control Plane Node (`10.0.0.208`)**: Manages cluster state (`kube-apiserver`, `kube-scheduler`, `kube-controller-manager`, `etcd`).
+   - **Worker Node (`10.0.0.147`)**: Runs all application workloads, ingress, TLS, and storage inside the `url-shortener` namespace.
+
+2. **Application Microservices (`url-shortener` namespace)**
+   - **Frontend (`frontend-deployment`)**: A lightweight, responsive web UI built with HTML, CSS, and JavaScript, served via **Nginx** on port `80`.
+   - **Backend (`backend`)**: A **FastAPI** (Python) REST API on port `8000` using **SQLAlchemy** and **Alembic** for database migrations.
+   - **Database (`postgres`)**: **PostgreSQL 17** running with persistent storage backed by a `PersistentVolumeClaim` (`local-path-storage`).
+
+3. **Ingress & Automated HTTPS**
+   - **NGINX Ingress Controller**: Routes incoming traffic for `project.salmandevops.dpdns.org` — `/` goes to `frontend-service:80` and `/api` goes to `backend-service:8000`.
+   - **cert-manager**: Automatically issues and renews **Let's Encrypt** TLS certificates (`letsencrypt-prod`) and enforces HTTP-to-HTTPS redirection.
+
+4. **External HashiCorp Vault (Separate Server)**
+   - Database credentials (`POSTGRES_USER` and `POSTGRES_PASSWORD`) are stored securely in an **external HashiCorp Vault** server.
+   - The **Vault Agent Injector** inside the cluster authenticates via Kubernetes ServiceAccount (`vault-auth`) and injects secrets directly into the PostgreSQL pod at `/vault/secrets/username` and `/vault/secrets/password`.
+
+5. **External ArgoCD (Separate Server — GitOps CD)**
+   - **ArgoCD** runs on a separate server, watches this GitHub repository (`master` branch), and automatically syncs Kubernetes manifests to the cluster whenever changes are pushed.
+
+6. **CI/CD Pipeline (GitHub Actions + GHCR)**
+   - On every push or pull request to `master`, `.github/workflows/ci.yml` detects changes in `backend/` or `frontend/`, builds multi-architecture Docker images (`linux/amd64` and `linux/arm64`), and pushes them to **GitHub Container Registry (`ghcr.io`)**.
+
+---
+
+## Project Structure
+
 ```text
 .
-├── backend/
-│   ├── alembic/            # Database migrations
-│   ├── app/                # Application source code
-│   │   ├── main.py         # Entry point
-│   │   ├── config.py       # Environment variables setup
-│   │   ├── database.py     # SQLAlchemy setup
-│   │   ├── models.py       # Database models
-│   │   ├── schemas.py      # Pydantic validation schemas
-│   │   ├── routers/        # API route definitions
-│   │   └── services/       # Business logic (URL generation, etc.)
-│   ├── Dockerfile
-│   ├── entrypoint.sh       # Script to run migrations before startup
-│   └── requirements.txt
-├── frontend/
-│   ├── index.html          # Main HTML structure
-│   ├── style.css           # Custom modern CSS
-│   ├── script.js           # Fetch API logic
-│   ├── nginx.conf          # Nginx routing configuration
-│   └── Dockerfile
-├── docker-compose.yml      # Local orchestration
+├── .github/workflows/
+│   └── ci.yml                  # GitHub Actions CI pipeline (multi-arch builds -> GHCR)
+├── argocd-setup/               # ArgoCD configuration & RBAC patches
+├── cluster-setup/              # Cluster-level custom resources
+├── code/
+│   ├── backend/                # FastAPI application, Alembic migrations, Dockerfile
+│   └── frontend/               # Static HTML/CSS/JS UI, Nginx config, Dockerfile
+├── docs/
+│   └── architecture.svg        # Multi-node architecture diagram
+├── kubernetes/
+│   ├── backend/                # Backend Deployment & Service
+│   ├── common/                 # ConfigMap, Secrets, ServiceAccounts, Vault Auth
+│   ├── frontend/               # Frontend Deployment & Service
+│   ├── ingress/                # NGINX Ingress, ArgoCD Ingress, Let's Encrypt ClusterIssuer
+│   └── postgres/               # PostgreSQL Deployment (Vault-injected), Service, PVC
+├── docker-compose.yml          # Local development setup
 └── README.md
 ```
 
-## How to Run Locally
+---
 
-Prerequisites: Make sure you have [Docker](https://www.docker.com/) and Docker Compose installed on your machine.
+## API Endpoints
 
-1. **Start the Application**
-   Run the following command at the root of the project:
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/shorten` | Create a short URL from a JSON body `{"url": "https://example.com"}` |
+| `GET` | `/{short_code}` | Redirect to the original URL (`HTTP 302`) |
+| `GET` | `/health` | Health check endpoint (`{"status": "ok"}`) |
+
+---
+
+## Running Locally (Docker Compose)
+
+If you want to run the application locally for development or testing:
+
+1. **Start the services**
    ```bash
    docker compose up -d --build
    ```
 
-2. **Access the Services**
-   - **Frontend UI**: [http://localhost:8080](http://localhost:8080)
-   - **Backend API**: [http://localhost:8000](http://localhost:8000)
-   - **Interactive API Docs (Swagger UI)**: [http://localhost:8000/docs](http://localhost:8000/docs)
+2. **Access the application**
+   - **Frontend UI**: `http://localhost:8080`
+   - **Backend API**: `http://localhost:8000`
+   - **Swagger API Docs**: `http://localhost:8000/docs`
 
-3. **Stop the Application**
-   To stop the containers and remove the networks:
+3. **Stop the services**
    ```bash
    docker compose down
    ```
-   *Note: Add `-v` if you also want to delete the PostgreSQL data volume.*
-
-## API Endpoints
-
-### 1. Create a Short URL
-- **Endpoint:** `POST /api/shorten`
-- **Body:**
-  ```json
-  {
-      "url": "https://example.com"
-  }
-  ```
-- **Response:**
-  ```json
-  {
-      "short_url": "http://localhost:8000/aB3dE5"
-  }
-  ```
-
-### 2. Redirect to Original URL
-- **Endpoint:** `GET /{short_code}`
-- **Description:** Redirects the user to the original URL (HTTP 302).
-- **Error:** Returns 404 JSON if the code does not exist.
-
-### 3. Health Check
-- **Endpoint:** `GET /health`
-- **Response:**
-  ```json
-  {
-      "status": "ok"
-  }
-  ```
-
-## Environment Variables
-
-Configuration is handled entirely through environment variables. Defaults are provided in the `docker-compose.yml` for local development.
-
-- `DB_HOST`: Hostname of the PostgreSQL database.
-- `DB_PORT`: Port of the PostgreSQL database.
-- `DB_USER`: Database username.
-- `DB_PASSWORD`: Database password.
-- `DB_NAME`: Name of the database to use.
-
-These can be effortlessly overridden when deploying to a self-managed Kubernetes cluster using ConfigMaps and Secrets.
+   *(Add `-v` if you also want to remove the local PostgreSQL data volume.)*
